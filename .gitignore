@@ -5,3 +5,5 @@ data-test/
 *.db
 *.db-shm
 *.db-wal
+bot-*.log
+listguilds.js
