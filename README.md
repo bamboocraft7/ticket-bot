@@ -54,6 +54,32 @@ npx prisma migrate deploy     # Tabellen anlegen
 npm run build && npm start    # oder: npm run dev (mit Auto-Reload)
 ```
 
+### 3c. Hosting-Panel (bot-hosting.net, Pterodactyl o. Ä.)
+
+Solche Panels haben kein Docker und keine PostgreSQL-Datenbank – die Datenbank holst du dir kostenlos extern.
+
+1. **Datenbank:** Auf <https://neon.tech> kostenlos registrieren → Projekt erstellen → *Connection string* kopieren
+   (sieht aus wie `postgresql://user:passwort@ep-….neon.tech/neondb?sslmode=require`).
+2. **Server im Panel** als **Node.js** (Version 20 oder neuer) anlegen.
+3. **Dateien hochladen:** Den Inhalt dieses Repositorys (ohne `node_modules`) in den Server laden –
+   oder im Panel unter *Startup* das Git-Repository eintragen, falls angeboten.
+4. **`.env` anlegen** (im Datei-Manager des Panels):
+   ```env
+   DATABASE_URL=postgresql://…neon.tech/neondb?sslmode=require
+   DISCORD_TOKEN=…
+   DISCORD_CLIENT_ID=…
+   DISCORD_CLIENT_SECRET=…
+   DEV_GUILD_ID=deine-server-id
+   PUBLIC_URL=http://<Server-IP>:<Port>
+   SESSION_SECRET=mindestens-32-zufällige-zeichen
+   ENCRYPTION_KEY=64-zeichen-aus-0-9-und-a-f
+   NODE_ENV=production
+   ```
+   IP und Port stehen im Panel unter *Network*/*Allocation*. Den Port übernimmt der Bot automatisch.
+5. **Startdatei** im Panel: `index.js` – dann **Start**. Beim ersten Start werden die Pakete installiert
+   und die Datenbank-Tabellen automatisch angelegt.
+6. Im Discord Developer Portal unter *OAuth2 → Redirects* `http://<Server-IP>:<Port>/auth/callback` eintragen.
+
 ### 4. Bot einladen
 
 Im Dashboard auf **Bot einladen** klicken (die nötigen Berechtigungen sind vorausgefüllt).

@@ -23,7 +23,8 @@ let cached: AppConfig | null = null;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   if (cached) return cached;
-  const parsed = schema.safeParse(env);
+  // Hosting-Panels (Pterodactyl/bot-hosting.net) geben den zugewiesenen Port als SERVER_PORT vor
+  const parsed = schema.safeParse({ ...env, PORT: env.PORT || env.SERVER_PORT || undefined });
   if (!parsed.success) {
     const msg = parsed.error.issues.map((i) => `  • ${i.path.join('.')}: ${i.message}`).join('\n');
     throw new Error(`Ungültige Konfiguration (.env):\n${msg}`);

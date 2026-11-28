@@ -4,7 +4,7 @@
   "description": "Voxel Bot – modularer All-in-One Discord-Bot (Events, Level, Moderation, Reaction Roles, Scoreboards, Automatisierung) mit Web-Dashboard",
   "private": true,
   "type": "module",
-  "main": "dist/index.js",
+  "main": "index.js",
   "engines": {
     "node": ">=20.11"
   },
@@ -18,7 +18,9 @@
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
-    "commands:deploy": "tsx src/scripts/deployCommands.ts"
+    "commands:deploy": "tsx src/scripts/deployCommands.ts",
+    "postinstall": "prisma generate",
+    "start:hosting": "node index.js"
   },
   "dependencies": {
     "@napi-rs/canvas": "^0.1.80",
@@ -35,6 +37,7 @@
     "pino-pretty": "^13.0.0",
     "prisma": "6.19.3",
     "socket.io": "^4.8.1",
+    "tsx": "^4.20.3",
     "zod": "^3.25.76"
   },
   "devDependencies": {
@@ -42,7 +45,6 @@
     "@types/express": "^5.0.3",
     "@types/luxon": "^3.6.2",
     "@types/node": "^22.15.0",
-    "tsx": "^4.20.3",
     "typescript": "5.9.3",
     "vitest": "^3.2.4"
   }

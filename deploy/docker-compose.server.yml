@@ -1,0 +1,23 @@
+# Zusatz für den Dauerbetrieb auf einem Server: HTTPS über Caddy (automatisches Let's-Encrypt-Zertifikat).
+# Start: docker compose -f docker-compose.yml -f deploy/docker-compose.server.yml up -d --build
+services:
+  bot:
+    ports: !reset []          # Port 3000 nicht öffentlich – nur Caddy greift darauf zu
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - bot
+
+volumes:
+  caddy_data:
+  caddy_config:
