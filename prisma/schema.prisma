@@ -1,0 +1,633 @@
+// Voxel Bot – Datenbankmodell
+// Alle fachlichen Tabellen tragen eine guildId: Daten sind strikt pro Discord-Server getrennt.
+// Prisma verwendet ausschließlich parametrisierte Queries (Schutz vor SQL-Injection).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────── Kern ───────────────────────────────
+
+model Guild {
+  id        String   @id // Discord Guild ID (Snowflake)
+  name      String   @default("")
+  timezone  String   @default("Europe/Berlin")
+  locale    String   @default("de")
+  joinedAt  DateTime @default(now())
+  leftAt    DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  modules            GuildModule[]
+  dashboardAccess    DashboardAccess[]
+  events             Event[]
+  members            MemberLevel[]
+  levelRewards       LevelReward[]
+  modCases           ModCase[]
+  automodRules       AutomodRule[]
+  roleMenus          RoleMenu[]
+  autoRoles          AutoRole[]
+  conditionalRoles   ConditionalRole[]
+  scoreboards        Scoreboard[]
+  tournaments        Tournament[]
+  customCommands     CustomCommand[]
+  triggers           Trigger[]
+  scheduledMessages  ScheduledMessage[]
+  workflows          Workflow[]
+  auditEntries       DashboardAudit[]
+}
+
+/// Modul-Status + Modul-Konfiguration (JSON, per zod validiert) pro Server
+model GuildModule {
+  guildId   String
+  module    String
+  enabled   Boolean  @default(true)
+  config    Json     @default("{}")
+  updatedAt DateTime @updatedAt
+  guild     Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@id([guildId, module])
+}
+
+enum AccessLevel {
+  VIEWER   // nur lesen
+  EDITOR   // Einstellungen ändern
+  ADMIN    // inkl. Berechtigungsverwaltung
+}
+
+/// Zusätzliche Dashboard-Berechtigungen (neben "Server verwalten")
+model DashboardAccess {
+  id        String      @id @default(cuid())
+  guildId   String
+  targetId  String      // Rollen- oder Benutzer-ID
+  isRole    Boolean
+  level     AccessLevel
+  createdAt DateTime    @default(now())
+  guild     Guild       @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@unique([guildId, targetId])
+}
+
+model DashboardAudit {
+  id        String   @id @default(cuid())
+  guildId   String
+  userId    String
+  action    String
+  details   Json     @default("{}")
+  createdAt DateTime @default(now())
+  guild     Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@index([guildId, createdAt])
+}
+
+model DashboardSession {
+  id                 String   @id // zufällige Session-ID (im signierten Cookie)
+  userId             String
+  username           String
+  avatar             String?
+  accessTokenEnc     String   // AES-256-GCM verschlüsselt
+  refreshTokenEnc    String
+  tokenExpiresAt     DateTime
+  createdAt          DateTime @default(now())
+  expiresAt          DateTime
+
+  @@index([userId])
+}
+
+model UserSettings {
+  userId   String  @id
+  timezone String?
+}
+
+// ─────────────────────────────── Events (Apollo) ───────────────────────────────
+
+enum RsvpStatus {
+  GOING
+  MAYBE
+  DECLINED
+  WAITLIST
+}
+
+enum Recurrence {
+  NONE
+  DAILY
+  WEEKLY
+  BIWEEKLY
+  MONTHLY
+}
+
+model Event {
+  id              String       @id @default(cuid())
+  guildId         String
+  channelId       String
+  messageId       String?
+  creatorId       String
+  title           String
+  description     String       @default("")
+  startsAt        DateTime
+  durationMinutes Int          @default(60)
+  timezone        String
+  maxParticipants Int?
+  recurrence      Recurrence   @default(NONE)
+  recurrenceEnd   DateTime?
+  remindMinutes   Int[]        @default([60, 15])
+  remindersSent   Int[]        @default([])
+  mentionRoleId   String?
+  imageUrl        String?
+  color           Int          @default(5793266)
+  closed          Boolean      @default(false)
+  cancelled       Boolean      @default(false)
+  seriesId        String?      // verbindet Instanzen wiederkehrender Events
+  nextSpawned     Boolean      @default(false)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  guild           Guild        @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  participants    EventParticipant[]
+
+  @@index([guildId, startsAt])
+  @@index([startsAt, cancelled])
+}
+
+model EventParticipant {
+  eventId   String
+  userId    String
+  status    RsvpStatus
+  updatedAt DateTime   @updatedAt
+  createdAt DateTime   @default(now())
+  event     Event      @relation(fields: [eventId], references: [id], onDelete: Cascade)
+
+  @@id([eventId, userId])
+}
+
+// ─────────────────────────────── Level / XP (Arcane / MEE6) ───────────────────────────────
+
+model MemberLevel {
+  guildId    String
+  userId     String
+  xp         Int      @default(0)
+  level      Int      @default(0)
+  messages   Int      @default(0)
+  voiceMinutes Int    @default(0)
+  lastXpAt   DateTime?
+  updatedAt  DateTime @updatedAt
+  guild      Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@id([guildId, userId])
+  @@index([guildId, xp(sort: Desc)])
+}
+
+model LevelReward {
+  id             String  @id @default(cuid())
+  guildId        String
+  level          Int
+  roleId         String
+  removeOnHigher Boolean @default(false) // "Stack" deaktivieren: alte Belohnung entfernen
+  guild          Guild   @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@unique([guildId, level, roleId])
+}
+
+// ─────────────────────────────── Moderation (Dyno / MEE6) ───────────────────────────────
+
+enum CaseType {
+  WARN
+  TIMEOUT
+  UNTIMEOUT
+  KICK
+  BAN
+  SOFTBAN
+  TEMPBAN
+  UNBAN
+  PURGE
+  NOTE
+  AUTOMOD
+}
+
+model ModCase {
+  id          String    @id @default(cuid())
+  guildId     String
+  caseNumber  Int
+  type        CaseType
+  userId      String
+  userTag     String    @default("")
+  moderatorId String
+  reason      String    @default("Kein Grund angegeben")
+  durationSec Int?
+  expiresAt   DateTime?
+  active      Boolean   @default(true)  // z.B. Tempban noch aktiv / Warnung nicht entfernt
+  automod     Boolean   @default(false)
+  ruleName    String?
+  createdAt   DateTime  @default(now())
+  guild       Guild     @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@unique([guildId, caseNumber])
+  @@index([guildId, userId])
+  @@index([type, active, expiresAt])
+}
+
+model CaseCounter {
+  guildId String @id
+  value   Int    @default(0)
+}
+
+enum AutomodType {
+  SPAM          // zu viele Nachrichten in kurzer Zeit
+  FLOOD         // identische Nachrichten / Zeilen / Zeichenwiederholung
+  LINKS
+  INVITES
+  BADWORDS
+  CAPS
+  MENTIONS
+  EMOJIS
+  ZALGO
+  CUSTOM_REGEX  // benutzerdefinierte Regel
+  KEYWORDS      // benutzerdefinierte Wortliste
+}
+
+enum AutomodAction {
+  DELETE
+  WARN
+  TIMEOUT
+  KICK
+  BAN
+  LOG
+}
+
+model AutomodRule {
+  id              String          @id @default(cuid())
+  guildId         String
+  name            String
+  type            AutomodType
+  enabled         Boolean         @default(true)
+  config          Json            @default("{}")
+  actions         AutomodAction[] @default([DELETE])
+  timeoutSeconds  Int             @default(300)
+  exemptRoles     String[]        @default([])
+  exemptChannels  String[]        @default([])
+  createdAt       DateTime        @default(now())
+  guild           Guild           @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@index([guildId])
+}
+
+// ─────────────────────────────── Rollen ───────────────────────────────
+
+enum RoleMenuType {
+  REACTION
+  BUTTON
+  SELECT
+}
+
+model RoleMenu {
+  id             String       @id @default(cuid())
+  guildId        String
+  channelId      String
+  messageId      String?
+  type           RoleMenuType
+  title          String
+  description    String       @default("")
+  color          Int          @default(5793266)
+  exclusive      Boolean      @default(false) // nur eine Rolle der Gruppe gleichzeitig
+  minValues      Int          @default(0)
+  maxValues      Int?
+  requiredRoleId String?      // Bedingung: nur Mitglieder mit dieser Rolle
+  createdAt      DateTime     @default(now())
+  guild          Guild        @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  options        RoleMenuOption[]
+
+  @@index([guildId])
+  @@index([messageId])
+}
+
+model RoleMenuOption {
+  id          String   @id @default(cuid())
+  menuId      String
+  roleId      String
+  label       String
+  emoji       String?
+  description String?
+  style       Int      @default(2) // ButtonStyle (1 Primary, 2 Secondary, 3 Success, 4 Danger)
+  position    Int      @default(0)
+  menu        RoleMenu @relation(fields: [menuId], references: [id], onDelete: Cascade)
+
+  @@unique([menuId, roleId])
+}
+
+model AutoRole {
+  id           String  @id @default(cuid())
+  guildId      String
+  roleId       String
+  target       String  @default("ALL") // ALL | HUMANS | BOTS
+  delaySeconds Int     @default(0)
+  guild        Guild   @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@unique([guildId, roleId])
+}
+
+model PendingAutoRole {
+  id      String   @id @default(cuid())
+  guildId String
+  userId  String
+  roleId  String
+  dueAt   DateTime
+
+  @@index([dueAt])
+}
+
+enum RoleCondition {
+  MEMBER_DAYS     // mind. X Tage auf dem Server
+  MESSAGE_COUNT   // mind. X Nachrichten (aus Level-Modul)
+  LEVEL           // mind. Level X
+  HAS_ROLE        // besitzt Rolle value(String)
+}
+
+model ConditionalRole {
+  id         String        @id @default(cuid())
+  guildId    String
+  roleId     String
+  condition  RoleCondition
+  value      String        // Zahl oder Rollen-ID
+  removeIfUnmet Boolean    @default(false)
+  guild      Guild         @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@index([guildId])
+}
+
+// ─────────────────────────────── Scoreboards ───────────────────────────────
+
+enum ScoreboardType {
+  POINTS     // manuell vergebene Punkte
+  ELO        // ELO-Rating aus Matches
+  HIGHSCORE  // bester Einzelwert zählt
+}
+
+model Scoreboard {
+  id                  String         @id @default(cuid())
+  guildId             String
+  name                String
+  game                String         @default("")
+  type                ScoreboardType
+  description         String         @default("")
+  requireConfirmation Boolean        @default(true)
+  startingRating      Int            @default(1000)
+  kFactor             Int            @default(32)
+  publicChannelId     String?
+  publicMessageId     String?
+  publicSize          Int            @default(10)
+  lowerIsBetter       Boolean        @default(false) // z.B. Speedruns bei HIGHSCORE
+  createdAt           DateTime       @default(now())
+  guild               Guild          @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  seasons             Season[]
+  entries             ScoreEntry[]
+  matches             Match[]
+  rewards             PlacementReward[]
+  logs                ScoreLog[]
+  submissions         ScoreSubmission[]
+  moderatorRoleId     String?        // darf Ergebnisse bestätigen (neben "Server verwalten")
+  opponentCanConfirm  Boolean        @default(false)
+
+  @@unique([guildId, name])
+}
+
+model Season {
+  id         String    @id @default(cuid())
+  boardId    String
+  number     Int
+  name       String
+  active     Boolean   @default(true)
+  startedAt  DateTime  @default(now())
+  endedAt    DateTime?
+  snapshot   Json?     // historische Rangliste beim Saisonende
+  board      Scoreboard @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  entries    ScoreEntry[]
+  matches    Match[]
+
+  @@unique([boardId, number])
+}
+
+model ScoreEntry {
+  id        String   @id @default(cuid())
+  boardId   String
+  seasonId  String
+  userId    String
+  points    Int      @default(0)
+  rating    Int      @default(1000)
+  peakRating Int     @default(1000)
+  highscore Float?
+  wins      Int      @default(0)
+  losses    Int      @default(0)
+  draws     Int      @default(0)
+  streak    Int      @default(0) // positiv = Siegesserie, negativ = Niederlagenserie
+  updatedAt DateTime @updatedAt
+  board     Scoreboard @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  season    Season     @relation(fields: [seasonId], references: [id], onDelete: Cascade)
+
+  @@unique([seasonId, userId])
+  @@index([boardId, seasonId])
+}
+
+enum MatchStatus {
+  PENDING
+  CONFIRMED
+  REJECTED
+}
+
+model Match {
+  id           String      @id @default(cuid())
+  boardId      String
+  seasonId     String
+  reportedBy   String
+  confirmedBy  String?
+  status       MatchStatus @default(PENDING)
+  winningTeam  Int?        // null = Unentschieden
+  scoreText    String?
+  messageId    String?
+  channelId    String?
+  createdAt    DateTime    @default(now())
+  resolvedAt   DateTime?
+  board        Scoreboard  @relation(fields: [boardId], references: [id], onDelete: Cascade)
+  season       Season      @relation(fields: [seasonId], references: [id], onDelete: Cascade)
+  participants MatchParticipant[]
+
+  @@index([boardId, status])
+}
+
+model MatchParticipant {
+  matchId     String
+  userId      String
+  team        Int
+  ratingDelta Int?
+  match       Match  @relation(fields: [matchId], references: [id], onDelete: Cascade)
+
+  @@id([matchId, userId])
+}
+
+/// Highscore-Einreichungen, die (optional) von Moderatoren bestätigt werden
+model ScoreSubmission {
+  id         String      @id @default(cuid())
+  boardId    String
+  userId     String
+  value      Float
+  proofUrl   String?
+  status     MatchStatus @default(PENDING)
+  reviewedBy String?
+  channelId  String?
+  messageId  String?
+  createdAt  DateTime    @default(now())
+  board      Scoreboard  @relation(fields: [boardId], references: [id], onDelete: Cascade)
+
+  @@index([boardId, status])
+}
+
+model ScoreLog {
+  id        String   @id @default(cuid())
+  boardId   String
+  userId    String
+  actorId   String
+  delta     Float
+  reason    String   @default("")
+  createdAt DateTime @default(now())
+  board     Scoreboard @relation(fields: [boardId], references: [id], onDelete: Cascade)
+
+  @@index([boardId, createdAt])
+}
+
+model PlacementReward {
+  id        String @id @default(cuid())
+  boardId   String
+  fromPlace Int
+  toPlace   Int
+  roleId    String
+  board     Scoreboard @relation(fields: [boardId], references: [id], onDelete: Cascade)
+}
+
+enum TournamentStatus {
+  REGISTRATION
+  RUNNING
+  FINISHED
+  CANCELLED
+}
+
+model Tournament {
+  id          String           @id @default(cuid())
+  guildId     String
+  boardId     String?          // optional: Ergebnisse fließen in ein Scoreboard
+  name        String
+  game        String           @default("")
+  status      TournamentStatus @default(REGISTRATION)
+  maxPlayers  Int              @default(16)
+  channelId   String
+  messageId   String?
+  winnerId    String?
+  createdBy   String
+  createdAt   DateTime         @default(now())
+  guild       Guild            @relation(fields: [guildId], references: [id], onDelete: Cascade)
+  players     TournamentPlayer[]
+  matches     TournamentMatch[]
+
+  @@index([guildId])
+}
+
+model TournamentPlayer {
+  tournamentId String
+  userId       String
+  seed         Int?
+  joinedAt     DateTime   @default(now())
+  tournament   Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+
+  @@id([tournamentId, userId])
+}
+
+model TournamentMatch {
+  id           String     @id @default(cuid())
+  tournamentId String
+  round        Int
+  slot         Int
+  player1Id    String?
+  player2Id    String?
+  winnerId     String?
+  tournament   Tournament @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+
+  @@unique([tournamentId, round, slot])
+}
+
+// ─────────────────────────────── Automatisierung ───────────────────────────────
+
+model CustomCommand {
+  id             String   @id @default(cuid())
+  guildId        String
+  name           String   // slash-command-Name (a-z0-9_-)
+  description    String
+  response       String
+  embed          Boolean  @default(false)
+  ephemeral      Boolean  @default(false)
+  requiredRoleId String?
+  addRoleId      String?
+  uses           Int      @default(0)
+  createdAt      DateTime @default(now())
+  guild          Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@unique([guildId, name])
+}
+
+enum TriggerMatch {
+  EXACT
+  CONTAINS
+  STARTS_WITH
+  ENDS_WITH
+  REGEX
+}
+
+model Trigger {
+  id              String       @id @default(cuid())
+  guildId         String
+  pattern         String
+  matchType       TriggerMatch @default(CONTAINS)
+  caseSensitive   Boolean      @default(false)
+  response        String?
+  reactEmoji      String?
+  addRoleId       String?
+  deleteMessage   Boolean      @default(false)
+  cooldownSeconds Int          @default(10)
+  channelIds      String[]     @default([])
+  enabled         Boolean      @default(true)
+  guild           Guild        @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@index([guildId])
+}
+
+model ScheduledMessage {
+  id              String   @id @default(cuid())
+  guildId         String
+  channelId       String
+  content         String
+  embed           Boolean  @default(false)
+  intervalMinutes Int      // 0 = einmalig
+  nextRunAt       DateTime
+  enabled         Boolean  @default(true)
+  lastRunAt       DateTime?
+  guild           Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@index([nextRunAt, enabled])
+}
+
+/// Wenn-Dann-Automatisierung: trigger + conditions[] + actions[] (JSON, per zod validiert)
+model Workflow {
+  id         String   @id @default(cuid())
+  guildId    String
+  name       String
+  trigger    String   // MEMBER_JOIN | MEMBER_LEAVE | MESSAGE | LEVEL_UP | REACTION_ADD
+  conditions Json     @default("[]")
+  actions    Json     @default("[]")
+  enabled    Boolean  @default(true)
+  runs       Int      @default(0)
+  createdAt  DateTime @default(now())
+  guild      Guild    @relation(fields: [guildId], references: [id], onDelete: Cascade)
+
+  @@index([guildId, trigger])
+}

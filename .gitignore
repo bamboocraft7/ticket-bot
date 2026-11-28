@@ -1,9 +1,5 @@
 node_modules/
+dist/
 .env
-data/
-data-test/
-*.db
-*.db-shm
-*.db-wal
-bot-*.log
-listguilds.js
+*.log
+coverage/
